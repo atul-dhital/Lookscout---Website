@@ -1,0 +1,57 @@
+name: Static website asset verification
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify HTML entry pages and local asset references
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from html.parser import HTMLParser
+          from urllib.parse import urlsplit, unquote
+          root = Path.cwd()
+          pages = sorted([*root.glob('*.html'), *root.glob('*.htm')])
+          assert pages, 'No HTML entry pages found'
+          missing = []
+          class AssetParser(HTMLParser):
+              def __init__(self, page):
+                  super().__init__(convert_charrefs=True)
+                  self.page = page
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag in ('script', 'img', 'source', 'audio', 'video'):
+                      value = a.get('src')
+                  elif tag == 'link' and set(a.get('rel', '').lower().split()) & {'stylesheet', 'icon', 'preload', 'modulepreload'}:
+                      value = a.get('href')
+                  else:
+                      return
+                  if not value or value.startswith(('#', '//')):
+                      return
+                  url = urlsplit(value)
+                  if url.scheme or url.netloc or not url.path:
+                      return
+                  path = unquote(url.path)
+                  target = root / path.lstrip('/') if path.startswith('/') else self.page.parent / path
+                  if not target.is_file():
+                      missing.append(f'{self.page.name}: {value}')
+          for page in pages:
+              src = page.read_text(encoding='utf-8-sig')
+              assert src.strip(), f'Empty HTML: {page.name}'
+              AssetParser(page).feed(src)
+          print(f'Checked {len(pages)} entry pages')
+          if missing:
+              raise SystemExit('Missing local assets:\n' + '\n'.join(sorted(set(missing))))
+          PY
